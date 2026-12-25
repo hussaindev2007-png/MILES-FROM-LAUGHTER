@@ -1,6 +1,4 @@
-Panda3D           
-panda3d-gltf      
-panda3d-simplepbr 
-pip               
-typing_extensions 
-"python -m pip install -r requirements/requirements.txt"
+Panda3D
+panda3d-gltf
+panda3d-simplepbr
+typing_extensions
