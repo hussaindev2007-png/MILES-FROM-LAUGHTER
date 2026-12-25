@@ -6,6 +6,8 @@ A man in a dark jacket and boots with a small backpack, built from boxes and ell
   * walk / sprint / backwards / idle (breathing) animation, driven by how fast the player really moves
   * a flashlight in the right hand: the arm lifts it and aims it where you look (lowers when F turns it off)
   * the item you carry (hammer, fuse, gate key) is held up in the left hand
+  * FIRST person: both hands in front of your eyes - the flashlight on the right, the item you carry on
+    the left (class ViewHands: its own model, fixed to the camera)
   * two views:  THIRD person (over the shoulder, default)  and  FIRST person (V switches)
 
 Use from main.py:
@@ -25,10 +27,12 @@ from panda3d.core import (
     GeomVertexData,
     GeomVertexFormat,
     GeomVertexWriter,
+    DepthOffsetAttrib,
+    DirectionalLight,
     Vec3,
 )
 
-from world import create_3d_box_node
+from world import create_3d_box_node, _make_lathe
 
 
 # ---------------------------------------------------------------------------------------------
@@ -93,6 +97,192 @@ def _ellipsoid(name, parent, rx, ry, rz, color, seg=14, rings=9):
     return np
 
 
+# ---------------------------------------------------------------------------------------------
+# first person: what you see of yourself
+# ---------------------------------------------------------------------------------------------
+class ViewHands:
+    """Your two hands in front of the camera: the flashlight in the right one, the item you carry in the
+    left one. Camera space: x = right, y = ahead, z = up (metres). They are lit by their own small
+    lights (the torch would burn them white) and are always drawn in front of the walls."""
+
+    RIGHT_POS = (0.215, 0.52, -0.205)     # the torch hand
+    LEFT_POS = (-0.225, 0.56, -0.215)     # the hand with the item
+    DOWN = 0.34                           # how far a hand sinks when it is put away
+
+    # kind -> (longest side in metres, where the hand holds it: 0..1 along its length, turn h/p/r,
+    #          moved by x/y/z from the palm)
+    ITEMS = {
+        "hammer": (0.36, 0.22, (25, 0, -72), (0, 0, 0)),
+        "spanner": (0.32, 0.25, (20, 0, -72), (0, 0, 0)),
+        "lever_handle": (0.44, 0.84, (25, 0, 108), (0, 0, 0)),
+        "fuse": (0.20, 0.22, (20, 0, -72), (0, 0, 0)),
+        "gate_key": (0.21, 0.15, (15, 0, -72), (0, 0, 0)),
+        "cellar_key": (0.21, 0.15, (15, 0, -72), (0, 0, 0)),
+        "heli_key": (0.20, 0.15, (15, 0, -72), (0, 0, 0)),
+        "engine": (0.34, 0.5, (28, 0, 0), (0.03, 0.10, 0.10)),
+        "heli_battery": (0.25, 0.5, (28, 0, 0), (0.03, 0.08, 0.11)),
+        "petrol": (0.27, 0.5, (28, 0, 0), (0.03, 0.08, 0.12)),
+        "tail_rotor": (0.46, 0.5, (20, 62, 0), (0.03, 0.10, 0.12)),
+    }
+    ROLL = {"spanner": 90}    # flat things: turned round their own length, so you see the wide side
+
+    def __init__(self, base, character):
+        self.base = base
+        self.ch = character
+        self.root = base.camera.attachNewNode("view_hands")
+        self.root.setLightOff()
+        self.root.setFogOff()
+        self.root.setShaderOff()
+        self.root.setAttrib(DepthOffsetAttrib.make(0, 0.0, 0.08))   # in front of everything in the house
+        self.amb = AmbientLight("hands_ambient")
+        self.key = DirectionalLight("hands_key")
+        self.root.setLight(self.root.attachNewNode(self.amb))
+        key = self.root.attachNewNode(self.key)
+        key.setHpr(-35, -50, 0)
+        self.root.setLight(key)
+
+        self.right = self.root.attachNewNode("view_right")
+        self.left = self.root.attachNewNode("view_left")
+        self._hand(self.right, 1)
+        self._hand(self.left, -1)
+        self._torch(self.right)
+        self.item = None
+        self.kind = None
+        self.raise_r = self.raise_l = 0.0     # 0 = put away, 1 = up
+        self._lag_h = self._lag_p = 0.0
+        self._last = None
+        self._fresh = False
+        self.root.hide()
+        # any frame in which the game does not draw you (hiding, films, the endings, caught): no hands
+        base.taskMgr.add(self._watch, "view_hands_watch", sort=45)
+
+    def _watch(self, task):
+        if not self._fresh:
+            self.root.hide()
+            self._last = None
+        self._fresh = False
+        return task.cont
+
+    # ---- models
+    def _hand(self, parent, side):
+        """A gloved fist round something that runs along +Y (right hand) / +Z (left hand), with the
+        sleeve going down and out of the picture."""
+        c = self.ch
+        glove, dark = (0.21, 0.18, 0.16, 1), (0.14, 0.12, 0.11, 1)
+        palm = _ellipsoid("palm", parent, 0.040, 0.046, 0.044, glove)
+        palm.setPos(side * 0.022, 0, -0.012)
+        for i in range(4):
+            if side > 0:      # fingers over the top of the torch
+                f = _ellipsoid("finger", parent, 0.036, 0.0125, 0.017, glove if i % 2 else dark, 10, 7)
+                f.setPos(-0.008, -0.036 + i * 0.024, 0.026)
+                f.setR(18)
+            else:             # fingers round the front of the thing it holds
+                f = _ellipsoid("finger", parent, 0.036, 0.017, 0.0125, glove if i % 2 else dark, 10, 7)
+                f.setPos(0.006, -0.030, -0.038 + i * 0.024)
+                f.setH(-14)
+        thumb = _ellipsoid("thumb", parent, 0.014, 0.034, 0.014, glove, 10, 7)
+        thumb.setPos(side * -0.030, 0.004, 0.010 if side > 0 else 0.052)
+        thumb.setH(side * 20)
+        arm = parent.attachNewNode("sleeve")
+        arm.setPos(side * 0.030, -0.030, -0.030)
+        arm.lookAt(parent, side * 0.130, -0.30, -0.260)
+        arm.setH(arm, 90)       # the lathe runs along X
+        _make_lathe("cuff", arm, [(0.0, 0.034, glove), (0.030, 0.040, c.JACKET_D), (0.034, 0.046, c.JACKET_D),
+                                  (0.060, 0.047, c.JACKET), (0.42, 0.066, c.JACKET), (0.42, 0.0, c.JACKET)], 16)
+
+    def _torch(self, parent):
+        black, grip, steel = (0.13, 0.13, 0.14, 1), (0.08, 0.08, 0.085, 1), (0.52, 0.52, 0.55, 1)
+        t = parent.attachNewNode("view_torch")
+        t.setH(90)              # the lathe's X -> ahead
+        t.setY(0.035)
+        _make_lathe("torch", t, [(-0.105, 0.0, steel), (-0.105, 0.017, steel), (-0.095, 0.021, black),
+                                 (-0.060, 0.021, grip), (0.050, 0.021, steel), (0.058, 0.023, black),
+                                 (0.075, 0.023, black), (0.105, 0.036, steel), (0.112, 0.038, black),
+                                 (0.145, 0.038, steel), (0.150, 0.036, steel), (0.150, 0.030, steel)], 20)
+        self.lens = _make_lathe("lens", t, [(0.146, 0.030, (1, 1, 1, 1)), (0.147, 0.0, (1, 1, 1, 1))], 20)
+        self.lens.setLightOff()
+        _box(t, "switch", (0.062, 0, 0.024), (0.018, 0.010, 0.007), (0.60, 0.10, 0.07, 1))
+
+    def set_item(self, kind, world):
+        if kind == self.kind:
+            return
+        self.kind = kind
+        if self.item is not None:
+            self.item.removeNode()
+            self.item = None
+        if not kind:
+            return
+        self.raise_l = 0.0       # a new thing: the hand comes up with it
+        size, grip, hpr, off = self.ITEMS.get(kind, (0.24, 0.5, (25, 0, 0), (0.02, 0.05, 0.08)))
+        turn = self.left.attachNewNode("view_item")
+        model = turn.attachNewNode("view_item_model")
+        builder = getattr(world, self.ch.HELD.get(kind, ("",))[0] or "", None) if world is not None else None
+        if builder is not None:
+            builder(model)
+        else:
+            _box(model, "thing", (0, 0, 0), (0.2, 0.1, 0.1), (0.7, 0.7, 0.7, 1))
+        model.setP(self.ROLL.get(kind, 0))
+        bounds = model.getTightBounds(turn)
+        if bounds:               # whatever its real size is: made to fit the hand
+            lo, hi = bounds
+            ext = hi - lo
+            k = size / max(1e-4, ext.x, ext.y, ext.z)
+            model.setScale(k)
+            model.setPos(-(lo.x + ext.x * grip) * k, -(lo.y + hi.y) * 0.5 * k, -(lo.z + hi.z) * 0.5 * k)
+        turn.setPos(*off)
+        turn.setHpr(*hpr)
+        self.item = turn
+
+    # ---- per frame
+    def update(self, dt, player, world, held, phase, walk, t):
+        self._fresh = True
+        self.root.show()
+        on = player.flashlight_on
+        self.raise_r = _ease(self.raise_r, 1.0 if on else 0.72, 9.0, dt)
+        self.set_item(held, world)
+        self.raise_l = _ease(self.raise_l, 1.0 if held else 0.0, 9.0, dt)
+        if held or self.raise_l > 0.05:
+            self.left.show()
+        else:
+            self.left.hide()
+
+        # the hands follow your eyes a moment later
+        now = (player.heading, player.pitch)
+        if self._last is not None:
+            dh = (now[0] - self._last[0] + 180.0) % 360.0 - 180.0
+            self._lag_h = _clamp(self._lag_h + dh * 0.0016, -0.035, 0.035)
+            self._lag_p = _clamp(self._lag_p + (now[1] - self._last[1]) * 0.0016, -0.025, 0.025)
+        self._last = now
+        self._lag_h = _ease(self._lag_h, 0.0, 9.0, dt)
+        self._lag_p = _ease(self._lag_p, 0.0, 9.0, dt)
+
+        # on a 4:3 screen the picture is taller: the hands go down with its lower edge
+        half = math.tan(math.radians(_clamp(self.base.camLens.getFov()[1], 20.0, 110.0)) * 0.5)
+        low = (half - 0.432) * 0.42
+        bob_x = 0.009 * math.sin(phase) * walk
+        bob_z = 0.010 * abs(math.cos(phase)) * walk + 0.003 * math.sin(t * 1.7)
+        x, y, z = self.RIGHT_POS
+        self.right.setPos(x + bob_x + self._lag_h, y, z + bob_z - self._lag_p - low - self.DOWN * (1.0 - self.raise_r))
+        self.right.setHpr(17, 9, 0)
+        x, y, z = self.LEFT_POS
+        self.left.setPos(x + bob_x + self._lag_h, y, z - bob_z - self._lag_p - low - self.DOWN * (1.0 - self.raise_l))
+        self.left.setHpr(0, 0, 4)
+
+        # light: the torch's glow comes back from the room; without it only the faint light of the house
+        k = 0.0
+        if on:
+            slight = getattr(player, "slight", None)
+            k = _clamp(slight.getColor()[0], 0.0, 1.0) if slight is not None else 1.0
+        self.amb.setColor((0.30 + 0.24 * k, 0.295 + 0.22 * k, 0.30 + 0.17 * k, 1))
+        self.key.setColor((0.28 + 0.62 * k, 0.28 + 0.57 * k, 0.30 + 0.45 * k, 1))
+        self.lens.setColorScale(0.2 + 0.8 * k, 0.2 + 0.76 * k, 0.2 + 0.5 * k, 1)
+
+    def reset(self):
+        self.raise_r = self.raise_l = 0.0
+        self._last = None
+        self.root.hide()
+
+
 class Character:
     # ---- colours (a bit brighter than they look, the haveli is very dark) ----
     SKIN = (0.80, 0.62, 0.50, 1)
@@ -143,6 +333,7 @@ class Character:
         self._visible = True
         self._head_visible = True
         self._build()
+        self.view = ViewHands(base, self)      # first person: your hands, the torch, the item
 
     # ------------------------------------------------------------------ model
     def _build(self):
@@ -237,6 +428,7 @@ class Character:
         self.phase = 0.0
         self.torch_k, self.hold_k = 1.0, 0.0
         self.set_held(None, None)
+        self.view.reset()
 
     def release_camera(self, eye):
         """Put the camera back at the player's eyes (call when the game takes the camera over)."""
@@ -355,6 +547,12 @@ class Character:
         else:
             self.torch_lens.setColorScale(0.15, 0.15, 0.15, 1)
         self.set_held(held, world)
+
+        # ---- first person: the hands in front of the camera (the body's own arms would be there twice)
+        for name in ("l", "r"):
+            (self.arms[name][0].show if tp else self.arms[name][0].hide)()
+        if drive_camera and not tp:
+            self.view.update(dt, player, world, held, ph, w * _clamp(self.speed / 5.0, 0.5, 1.2), self.t)
 
         # ---- camera and visibility
         head_visible = tp
