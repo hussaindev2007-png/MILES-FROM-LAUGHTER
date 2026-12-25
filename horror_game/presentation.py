@@ -281,6 +281,29 @@ class MinimalHUD:
         self._msg_len = 1.0
         self.help.setAlphaScale(0.0)
         self.room.setAlphaScale(0.0)
+        # The corners were laid out for a wide screen. On a narrower one (4:3, 5:4) they would lie
+        # outside the picture ("TORCH ON" / the item's name cut off): _fit_screen moves them inwards.
+        self._left = root.attachNewNode("hud_left")
+        self._right = root.attachNewNode("hud_right")
+        for n in (self.bar_back, self.bar_fill, self.bar_label, self.mind_label, self.mind_back,
+                  self.mind_fill, self.objective, self.help):
+            n.reparentTo(self._left)
+        for n in (self.hand, self.hand_label, self.bag, self.day):
+            n.reparentTo(self._right)
+        self._aspect = None
+        self._fit_screen()
+
+    EDGE = 1.48     # how far from the middle the corner texts were laid out
+    MARGIN = 0.07   # ...and how much room they keep to the edge of the screen
+
+    def _fit_screen(self):
+        aspect = self.base.getAspectRatio()
+        if aspect == self._aspect:
+            return
+        self._aspect = aspect
+        shift = max(0.0, self.EDGE - (aspect - self.MARGIN))
+        self._left.setX(shift)
+        self._right.setX(-shift)
 
     # ---- pieces main.py sets
     def set_battery(self, pct, torch_on):
@@ -380,6 +403,7 @@ class MinimalHUD:
         self.room.setAlphaScale(0.0)
 
     def update(self, dt):
+        self._fit_screen()
         if self._room_t > 0.0:
             self._room_t -= dt
             t = 3.0 - self._room_t
