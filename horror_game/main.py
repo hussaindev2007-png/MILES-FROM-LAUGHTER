@@ -808,10 +808,13 @@ class HorrorGame(ShowBase):
             back.setColor(0.16, 0.15, 0.14, 1)
             back.setPos(-0.45, 0, -0.14)
             back.setScale(0.9, 1, 0.006)
+            back.setBin("fixed", 0)                 # always first...
             self._loading_bar = screen.attachNewNode(cm.generate())
             self._loading_bar.setColor(*BLOOD_TEXT)
             self._loading_bar.setPos(-0.45, 0, -0.14)
             self._loading_bar.setScale(0.001, 1, 0.006)
+            self._loading_bar.setBin("fixed", 10)    # ...the red bar always on top of it (without this the
+            # order was random at every start: sometimes the grey line covered the red one)
             self._loading = (layer, root)
             self.cam.node().setActive(False)   # nothing 3D is drawn until it is all built
         except Exception as exc:
