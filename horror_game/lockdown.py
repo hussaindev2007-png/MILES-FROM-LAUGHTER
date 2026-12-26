@@ -116,6 +116,14 @@ def _floor_name(world):
     return "first floor" if p["level"] else ("Basement" if p["room"] == "Basement" else "ground floor")
 
 
+def _code_floor(world):
+    """Where the safe code is written in blood ("" = there is no code in this game)."""
+    c = getattr(world, "code_spot", None)
+    if c is None:
+        return ""
+    return "first floor" if c.get("level") else ("Basement" if c["room"] == "Basement" else "ground floor")
+
+
 def _smooth(k):
     k = max(0.0, min(1.0, k))
     return k * k * (3.0 - 2.0 * k)
@@ -304,8 +312,8 @@ def _build_panel(world):
     z = world.BASEMENT_Z
     p = world.root.attachNewNode("lockdown_panel")
     p.setPos(PANEL[0], PANEL[1], z + 1.65)
-    _box(world, p, "panel_body", (0, -0.06, 0), (1.25, 0.12, 0.85), (0.20, 0.21, 0.23, 1))
-    _box(world, p, "panel_face", (0, -0.125, 0), (1.15, 0.01, 0.75), (0.03, 0.03, 0.035, 1))
+    _box(world, p, "panel_body", (0, -0.06, -0.10), (1.25, 0.12, 1.05), (0.20, 0.21, 0.23, 1))
+    _box(world, p, "panel_face", (0, -0.125, -0.10), (1.15, 0.01, 0.95), (0.03, 0.03, 0.035, 1))
     lamps = {}
     for k, z0 in (("helicopter", 0.10), ("cable_car", -0.06)):
         lamps[k] = _glow(_box(world, p, "panel_lamp", (-0.46, -0.14, z0 + 0.025), (0.07, 0.03, 0.07), (1, 1, 1, 1)), GREEN)
@@ -360,6 +368,9 @@ def _panel_text(world):
              f"CABLE CAR   {seal['cable_car']}"]
     if world.lockdowns_active:
         lines += ["", "RELEASE LEVER", _floor_name(world).upper() if PANEL_TELLS_FLOOR else "BEHIND A PHOTO"]
+    code = world.lk["code_floor"] = _code_floor(world)
+    if code:
+        lines += ["", f"CODE: {code.upper()}"]
     tn = world.lk["panel_text"]
     tn.setText("\n".join(lines))
     tn.setTextColor(*((1.0, 0.25, 0.18, 1) if world.lockdowns_active else (0.6, 0.8, 0.62, 1)))
@@ -626,6 +637,8 @@ def update(world, dt):
         return
     lk["t"] += dt
     t = lk["t"]
+    if _code_floor(world) != lk.get("code_floor"):    # the code is placed after the panel is built
+        _panel_text(world)
     if not world.ultron_killed:
         for k, g in enumerate(lk["leds"]):
             on = 0.55 + 0.45 * (math.sin(t * (2.1 + k * 1.3) + k * 2.0) > -0.2)
@@ -762,14 +775,19 @@ def interact(world, kind, payload):
                                          "and everything down here has heard it.",
                              noise=(Vec3(TERMINAL[0], TERMINAL[1], 1.0), 1.0))
     if kind == "lk_panel":
+        code = _code_floor(world)
+        if code == "Basement":
+            code = "  The safe code is written down here, in the Basement."
+        elif code:
+            code = f"  The safe code is written on the {code}."
         if world.lockdowns_active:
             world.lk["panel_read"] = True
             where = f"  It is somewhere on the {_floor_name(world)}." if PANEL_TELLS_FLOOR else ""
             if _floor_name(world) == "Basement" and PANEL_TELLS_FLOOR:
                 where = "  It is down here, in the Basement."
             return world._result("panel", "Helicopter: SEALED.  Cable car: SEALED.  One lever opens both - it is hidden "
-                                          "behind a photograph." + where)
-        return world._result("panel", "Two lamps: HELICOPTER and CABLE CAR. Both are green.")
+                                          "behind a photograph." + where + code)
+        return world._result("panel", "Two lamps: HELICOPTER and CABLE CAR. Both are green." + code)
     if kind == "lk_painting":
         payload["open"] = True
         res = world._result("painting", "", noise=(Vec3(payload["pos"]) + Vec3(0, 0, 1.0), 0.12))
